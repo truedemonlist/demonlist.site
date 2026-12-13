@@ -1,1 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>True Demonlist</title>
+    <style>
+        :root {
+            --bg: #0f1117;
+            --card: #181b24;
+            --card-hover: #1f2330;
+            --text: #e8eaf0;
+            --muted: #8b90a0;
+            --accent: #ff4d6d;
+            --radius: 12px;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--text);
+            font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        }
+        header {
+            position: sticky;
+            top: 0;
+            z-index: 10;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 1rem;
+            align-items: center;
+            justify-content: space-between;
+            padding: 1rem clamp(1rem, 4vw, 3rem);
+            background: rgba(15, 17, 23, .85);
+            backdrop-filter: blur(10px);
+            border-bottom: 1px solid #252936;
+        }
+        h1 { margin: 0; font-size: 1.4rem; }
+        h1 span { color: var(--accent); }
+        #search {
+            width: min(100%, 320px);
+            padding: .6rem 1rem;
+            border-radius: 999px;
+            border: 1px solid #2b3040;
+            background: var(--card);
+            color: var(--text);
+            font-size: 1rem;
+            outline: none;
+        }
+        #search:focus { border-color: var(--accent); }
 
+        footer {
+    text-align: center;
+    padding: 2rem 1rem 3rem;
+    color: var(--muted);
+    font-size: .95rem;
+    border-top: 1px solid #252936;
+}
+footer strong { color: var(--accent); }
+
+        main { max-width: 900px; margin: 0 auto; padding: 1.5rem 1rem 4rem; }
+        #demons { display: flex; flex-direction: column; gap: .6rem; }
+
+        .level {
+            background: var(--card);
+            border-radius: var(--radius);
+            overflow: hidden;
+            transition: background .15s;
+        }
+        .level:hover { background: var(--card-hover); }
+        .level-head {
+            display: flex;
+            align-items: center;
+            gap: 1rem;
+            width: 100%;
+            padding: .9rem 1.1rem;
+            background: none;
+            border: 0;
+            color: inherit;
+            font: inherit;
+            text-align: left;
+            cursor: pointer;
+        }
+        .rank {
+            flex: none;
+            min-width: 3rem;
+            padding: .25rem .6rem;
+            border-radius: 8px;
+            background: #252936;
+            color: var(--muted);
+            font-weight: 700;
+            text-align: center;
+        }
+        .level:nth-child(-n+3) .rank { background: var(--accent); color: #fff; }
+        .name { flex: 1; font-size: 1.1rem; font-weight: 600; }
+        .arrow { color: var(--muted); transition: transform .2s; }
+        .level.open .arrow { transform: rotate(90deg); }
+
+        .level-body {
+            display: grid;
+            grid-template-rows: 0fr;
+            transition: grid-template-rows .25s ease;
+        }
+        .level.open .level-body { grid-template-rows: 1fr; }
+        .level-body > div { overflow: hidden; }
+        .video-wrap { padding: 0 1.1rem 1.1rem; }
+        .video-wrap iframe,
+        .video-wrap .msg {
+            display: block;
+            width: 100%;
+            aspect-ratio: 16 / 9;
+            border: 0;
+            border-radius: 8px;
+            background: #000;
+        }
+        .video-wrap .msg {
+            display: grid;
+            place-items: center;
+            color: var(--muted);
+        }
+
+        #more {
+            display: block;
+            margin: 1.5rem auto 0;
+            padding: .7rem 2rem;
+            border: 0;
+            border-radius: 999px;
+            background: var(--accent);
+            color: #fff;
+            font-size: 1rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        #more[hidden] { display: none; }
+        #status { text-align: center; color: var(--muted); padding: 2rem 0; }
+    </style>
+</head>
+<body>
+    <header>
+        <h1>True <span>Demonlist</span></h1>
+        <input id="search" type="search" placeholder="Search levels…" autocomplete="off">
+    </header>
+
+    <main>
+        <div id="demons"></div>
+        <p id="status">Loading…</p>
+        <button id="more" hidden>Show more</button>
+        <footer>
+        <strong>Proudly used AI.</strong> List is accurate and according to my opinions.
+    </footer>
+    </main>
+
+    <script>
+        const API = "https://api.aredl.net/v2/api/aredl/levels";
+        const PAGE_SIZE = 50;
+
+        const demons = document.getElementById("demons");
+        const status = document.getElementById("status");
+        const moreBtn = document.getElementById("more");
+        const search = document.getElementById("search");
+
+        let levels = [];      // full list, each item: { level, rank }
+        let filtered = [];    // current search result
+        let shown = 0;
+        const detailCache = new Map();
+
+        function getEmbedUrl(url) {
+            if (!url) return "";
+            const match = url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+            return match ? `https://www.youtube.com/embed/${match[1]}` : url;
+        }
+
+        // Fetch details once per level, then reuse
+        function getDetails(id) {
+            if (!detailCache.has(id)) {
+                const promise = fetch(`${API}/${id}`)
+                    .then(r => {
+                        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                        return r.json();
+                    })
+                    .catch(err => {
+                        detailCache.delete(id); // allow retry
+                        throw err;
+                    });
+                detailCache.set(id, promise);
+            }
+            return detailCache.get(id);
+        }
+
+        function createCard({ level, rank }) {
+            const card = document.createElement("div");
+            card.className = "level";
+            card.id = `level-${rank}`;
+
+            const head = document.createElement("button");
+            head.className = "level-head";
+
+            const rankEl = document.createElement("span");
+            rankEl.className = "rank";
+            rankEl.textContent = `#${rank}`;
+
+            const nameEl = document.createElement("span");
+            nameEl.className = "name";
+            nameEl.textContent = level.name;
+
+            const arrow = document.createElement("span");
+            arrow.className = "arrow";
+            arrow.textContent = "›";
+
+            head.append(rankEl, nameEl, arrow);
+
+            const body = document.createElement("div");
+            body.className = "level-body";
+            const inner = document.createElement("div");
+            const wrap = document.createElement("div");
+            wrap.className = "video-wrap";
+            inner.appendChild(wrap);
+            body.appendChild(inner);
+
+            let loaded = false;
+            head.addEventListener("click", async () => {
+                card.classList.toggle("open");
+                if (loaded || !card.classList.contains("open")) return;
+                loaded = true;
+
+                wrap.innerHTML = '<div class="msg">Loading video…</div>';
+                try {
+                    const levelData = await getDetails(level.level_id);
+                    const raw = levelData.verifications?.[0]?.video_url;
+                    if (!raw) {
+                        wrap.innerHTML = '<div class="msg">No verification video</div>';
+                        return;
+                    }
+                    const iframe = document.createElement("iframe");
+                    iframe.src = getEmbedUrl(raw);
+                    iframe.allowFullscreen = true;
+                    iframe.loading = "lazy";
+                    iframe.title = `${level.name} verification`;
+                    wrap.replaceChildren(iframe);
+                } catch (err) {
+                    console.error(err);
+                    loaded = false; // retry on next open
+                    wrap.innerHTML = '<div class="msg">Couldn\'t load video</div>';
+                }
+            });
+
+            card.append(head, body);
+            return card;
+        }
+
+        function renderMore() {
+            const fragment = document.createDocumentFragment();
+            const next = filtered.slice(shown, shown + PAGE_SIZE);
+            next.forEach(item => fragment.appendChild(createCard(item)));
+            demons.appendChild(fragment);
+            shown += next.length;
+
+            moreBtn.hidden = shown >= filtered.length;
+            status.textContent = filtered.length ? "" : "No levels found.";
+        }
+
+        function applyFilter() {
+            const q = search.value.trim().toLowerCase();
+            filtered = q
+                ? levels.filter(item => item.level.name.toLowerCase().includes(q))
+                : levels;
+            demons.replaceChildren();
+            shown = 0;
+            renderMore();
+        }
+
+        async function getLevels() {
+            try {
+                const response = await fetch(API);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const data = await response.json();
+
+                levels = data.map((level, i) => ({ level, rank: i + 1 }));
+                applyFilter();
+            } catch (err) {
+                console.error(err);
+                status.textContent = "Couldn't load the list. Try again later.";
+            }
+        }
+
+        // Debounce search so it doesn't re-render on every keystroke
+        let timer;
+        search.addEventListener("input", () => {
+            clearTimeout(timer);
+            timer = setTimeout(applyFilter, 200);
+        });
+        moreBtn.addEventListener("click", renderMore);
+
+        getLevels();
+    </script>
+</body>
+</html>
