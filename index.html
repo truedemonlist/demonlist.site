@@ -62,6 +62,7 @@
         }
         .btn:hover { border-color: var(--accent); }
         .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+        .btn.ok { background: var(--ok); border-color: var(--ok); color: #0f1117; font-weight: 600; }
         .btn:disabled { opacity: .45; cursor: default; }
 
         footer {
@@ -101,6 +102,32 @@
         }
         #addName { width: 200px; }
         #addRank { width: 80px; }
+
+        /* Pending records (admin) */
+        #pending {
+            display: none;
+            margin-bottom: 1rem;
+            padding: .8rem 1rem;
+            border: 1px dashed var(--ok);
+            border-radius: var(--radius);
+            background: var(--card);
+        }
+        body.admin #pending { display: block; }
+        #pending h2 { margin: 0 0 .6rem; font-size: 1rem; display: flex; justify-content: space-between; align-items: center; }
+        #pending .count { color: var(--ok); }
+        .pending-item {
+            display: flex;
+            flex-wrap: wrap;
+            gap: .5rem .8rem;
+            align-items: center;
+            padding: .6rem 0;
+            border-top: 1px solid #252936;
+        }
+        .pending-item .info { flex: 1; min-width: 200px; font-size: .92rem; }
+        .pending-item .info small { color: var(--muted); display: block; }
+        .pending-item .actions { display: flex; gap: .4rem; }
+        .pending-item .btn { padding: .3rem .8rem; font-size: .85rem; }
+        .empty { color: var(--muted); font-size: .9rem; }
 
         #demons { display: flex; flex-direction: column; gap: .6rem; }
 
@@ -159,7 +186,7 @@
             font: inherit;
             font-size: .85rem;
         }
-        .tools .danger:hover { border-color: #ff3b3b; color: #ff6b6b; }
+        .tools .danger:hover, .danger:hover { border-color: #ff3b3b; color: #ff6b6b; }
 
         .level-body {
             display: grid;
@@ -183,6 +210,43 @@
             place-items: center;
             color: var(--muted);
         }
+
+        /* Records */
+        .records { padding: 0 1.1rem 1.1rem; }
+        .records h3 { margin: 0 0 .5rem; font-size: .95rem; color: var(--muted); }
+        .rec-list { list-style: none; margin: 0 0 .8rem; padding: 0; display: flex; flex-direction: column; gap: .35rem; }
+        .rec-list li {
+            display: flex;
+            align-items: center;
+            gap: .6rem;
+            padding: .45rem .8rem;
+            border-radius: 8px;
+            background: var(--bg);
+            font-size: .92rem;
+        }
+        .rec-list .player { flex: 1; font-weight: 600; }
+        .rec-list a { color: var(--accent); text-decoration: none; }
+        .rec-list a:hover { text-decoration: underline; }
+        .rec-list .empty { background: none; padding-left: 0; }
+        .admin-only { display: none; }
+        body.admin .admin-only { display: inline-block; }
+        .rec-list .btn { padding: .2rem .6rem; font-size: .8rem; }
+
+        .submit summary { cursor: pointer; color: var(--accent); font-size: .92rem; font-weight: 600; }
+        .rec-form { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; }
+        .rec-form input[type="text"], .rec-form input[type="url"] {
+            flex: 1 1 200px;
+            padding: .5rem .8rem;
+            border-radius: 8px;
+            border: 1px solid #2b3040;
+            background: var(--bg);
+            color: var(--text);
+            font: inherit;
+            font-size: .9rem;
+        }
+        .rec-form input:focus { outline: none; border-color: var(--accent); }
+        .rec-form .hp { position: absolute; left: -9999px; opacity: 0; height: 0; width: 0; }
+        .rec-form .hint { flex-basis: 100%; margin: 0; color: var(--muted); font-size: .8rem; }
 
         #more {
             display: block;
@@ -211,6 +275,7 @@
             opacity: 0;
             pointer-events: none;
             transition: opacity .2s;
+            z-index: 20;
         }
         #toast.show { opacity: 1; }
     </style>
@@ -234,6 +299,14 @@
             <button class="btn" id="importBtn" title="Replace the list with the current AREDL order">Import AREDL</button>
             <button class="btn primary" id="saveBtn" disabled>Save</button>
         </div>
+
+        <section id="pending">
+            <h2>
+                <span>Pending records <span class="count" id="pendingCount"></span></span>
+                <button class="btn" id="refreshPending">Refresh</button>
+            </h2>
+            <div id="pendingList"></div>
+        </section>
 
         <div id="demons"></div>
         <p id="status">Loading…</p>
@@ -259,6 +332,8 @@
         const saveBtn = document.getElementById("saveBtn");
         const dirtyMsg = document.getElementById("dirtyMsg");
         const toastEl = document.getElementById("toast");
+        const pendingList = document.getElementById("pendingList");
+        const pendingCount = document.getElementById("pendingCount");
 
         let levels = [];      // ordered list of { level_id, name } -- index + 1 = rank
         let filtered = [];    // current search result: [{ level, rank }]
@@ -266,6 +341,9 @@
         let dirty = false;
         let token = sessionStorage.getItem("adminToken") || "";
         let aredlCache = null;
+        let records = [];     // accepted records: { id, level_id, player, video_url }
+        let pending = [];     // pending records (admin only)
+        const recordRefreshers = new Map(); // level_id -> function that re-renders its record list
         const detailCache = new Map();
 
         function toast(msg) {
@@ -279,6 +357,17 @@
             if (!url) return "";
             const match = url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
             return match ? `https://www.youtube.com/embed/${match[1]}` : url;
+        }
+
+        function isHttpUrl(value) {
+            try {
+                const u = new URL(value);
+                return u.protocol === "https:" || u.protocol === "http:";
+            } catch { return false; }
+        }
+
+        function authHeaders(extra = {}) {
+            return { Authorization: `Bearer ${token}`, ...extra };
         }
 
         // Fetch details once per level, then reuse (video still comes from AREDL)
@@ -297,6 +386,190 @@
             }
             return detailCache.get(id);
         }
+
+        /* ---------- Records ---------- */
+        async function loadRecords() {
+            try {
+                const r = await fetch(`${SERVER}/api/records`);
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                const data = await r.json();
+                records = Array.isArray(data) ? data : [];
+            } catch (err) {
+                console.error("Couldn't load records", err);
+                records = [];
+            }
+        }
+
+        function refreshAllRecords() {
+            recordRefreshers.forEach(fn => fn());
+        }
+
+        async function submitRecord(level, player, videoUrl, website) {
+            const r = await fetch(`${SERVER}/api/records`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ level_id: level.level_id, player, video_url: videoUrl, website })
+            });
+            if (!r.ok) {
+                const data = await r.json().catch(() => ({}));
+                throw new Error(data.error || `Submit failed (HTTP ${r.status})`);
+            }
+        }
+
+        function buildRecordsSection(level) {
+            const section = document.createElement("div");
+            section.className = "records";
+
+            const title = document.createElement("h3");
+            const list = document.createElement("ul");
+            list.className = "rec-list";
+
+            const render = () => {
+                const recs = records.filter(r => r.level_id === level.level_id);
+                title.textContent = `Records (${recs.length})`;
+                if (!recs.length) {
+                    const li = document.createElement("li");
+                    li.className = "empty";
+                    li.textContent = "No records yet — be the first!";
+                    list.replaceChildren(li);
+                    return;
+                }
+                list.replaceChildren(...recs.map(rec => {
+                    const li = document.createElement("li");
+                    const player = document.createElement("span");
+                    player.className = "player";
+                    player.textContent = rec.player;
+                    const link = document.createElement("a");
+                    if (isHttpUrl(rec.video_url)) link.href = rec.video_url;
+                    link.target = "_blank";
+                    link.rel = "noopener noreferrer";
+                    link.textContent = "Watch ↗";
+                    const del = makeBtn("Remove", "Remove this record", () => adminDeleteRecord(rec.id, "Remove this record?"), "danger admin-only");
+                    li.append(player, link, del);
+                    return li;
+                }));
+            };
+            recordRefreshers.set(level.level_id, render);
+            render();
+
+            // Submission form
+            const details = document.createElement("details");
+            details.className = "submit";
+            const summary = document.createElement("summary");
+            summary.textContent = "Submit a record";
+
+            const form = document.createElement("form");
+            form.className = "rec-form";
+            form.innerHTML = `
+                <input type="text" name="player" placeholder="Your name" maxlength="40" required>
+                <input type="url" name="video" placeholder="Video link (required)" required>
+                <input type="text" name="website" class="hp" tabindex="-1" autocomplete="off" aria-hidden="true">
+                <button class="btn primary" type="submit">Submit</button>
+                <p class="hint">A video of your completion is required. An admin will review it before it appears.</p>`;
+            form.addEventListener("submit", async e => {
+                e.preventDefault();
+                const player = form.player.value.trim();
+                const video = form.video.value.trim();
+                if (!player) return toast("Enter your name");
+                if (!isHttpUrl(video)) return toast("Enter a valid video link");
+                const btn = form.querySelector("button");
+                btn.disabled = true;
+                try {
+                    await submitRecord(level, player, video, form.website.value);
+                    form.reset();
+                    details.open = false;
+                    toast("Submitted! Waiting for admin approval.");
+                } catch (err) {
+                    toast(err.message);
+                } finally {
+                    btn.disabled = false;
+                }
+            });
+            details.append(summary, form);
+
+            section.append(title, list, details);
+            return section;
+        }
+
+        /* ---------- Admin: pending records ---------- */
+        async function loadPending() {
+            try {
+                const r = await fetch(`${SERVER}/api/admin/records`, { headers: authHeaders() });
+                if (r.status === 401) { logout(); throw new Error("Session expired — log in again"); }
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                pending = await r.json();
+            } catch (err) {
+                console.error(err);
+                toast(err.message);
+                pending = [];
+            }
+            renderPending();
+        }
+
+        function renderPending() {
+            pendingCount.textContent = pending.length ? `(${pending.length})` : "";
+            if (!pending.length) {
+                const p = document.createElement("p");
+                p.className = "empty";
+                p.textContent = "No pending records.";
+                pendingList.replaceChildren(p);
+                return;
+            }
+            pendingList.replaceChildren(...pending.map(rec => {
+                const row = document.createElement("div");
+                row.className = "pending-item";
+
+                const info = document.createElement("div");
+                info.className = "info";
+                const idx = levels.findIndex(l => l.level_id === rec.level_id);
+                const levelLabel = idx >= 0 ? `#${idx + 1} ${levels[idx].name}` : rec.level_name;
+                const strong = document.createElement("strong");
+                strong.textContent = rec.player;
+                info.append(strong, ` on ${levelLabel} `);
+                const link = document.createElement("a");
+                if (isHttpUrl(rec.video_url)) link.href = rec.video_url;
+                link.target = "_blank";
+                link.rel = "noopener noreferrer";
+                link.style.color = "var(--accent)";
+                link.textContent = "Watch video ↗";
+                info.append(link);
+                const small = document.createElement("small");
+                small.textContent = new Date(rec.submitted_at).toLocaleString();
+                info.append(small);
+
+                const actions = document.createElement("div");
+                actions.className = "actions";
+                actions.append(
+                    makeBtn("Accept", "Accept record", () => reviewRecord(rec.id, "accept"), "ok"),
+                    makeBtn("Reject", "Reject record", () => reviewRecord(rec.id, "reject"), "danger")
+                );
+                row.append(info, actions);
+                return row;
+            }));
+        }
+
+        async function reviewRecord(id, action) {
+            try {
+                const r = action === "accept"
+                    ? await fetch(`${SERVER}/api/admin/records/${id}/accept`, { method: "POST", headers: authHeaders() })
+                    : await fetch(`${SERVER}/api/admin/records/${id}`, { method: "DELETE", headers: authHeaders() });
+                if (r.status === 401) { logout(); throw new Error("Session expired — log in again"); }
+                if (!r.ok) throw new Error(`Failed (HTTP ${r.status})`);
+                toast(action === "accept" ? "Record accepted" : "Record rejected");
+                await Promise.all([loadRecords(), loadPending()]);
+                refreshAllRecords();
+            } catch (err) {
+                console.error(err);
+                toast(err.message);
+            }
+        }
+
+        async function adminDeleteRecord(id, message) {
+            if (!confirm(message)) return;
+            await reviewRecord(id, "reject");
+        }
+
+        document.getElementById("refreshPending").addEventListener("click", loadPending);
 
         /* ---------- Admin actions ---------- */
         function setDirty(value) {
@@ -381,7 +654,7 @@
             try {
                 const r = await fetch(`${SERVER}/api/placements`, {
                     method: "PUT",
-                    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+                    headers: authHeaders({ "Content-Type": "application/json" }),
                     body: JSON.stringify(levels)
                 });
                 if (r.status === 401) { logout(); throw new Error("Session expired — log in again"); }
@@ -406,11 +679,13 @@
             document.body.classList.add("admin");
             adminBtn.textContent = "Log out";
             fillDatalist();
+            loadPending();
             rerender();
         }
 
         function logout() {
             token = "";
+            pending = [];
             sessionStorage.removeItem("adminToken");
             document.body.classList.remove("admin");
             adminBtn.textContent = "Admin";
@@ -442,6 +717,7 @@
         /* ---------- Rendering ---------- */
         function makeBtn(label, title, onClick, extraClass = "") {
             const b = document.createElement("button");
+            b.type = "button";
             b.className = `btn ${extraClass}`.trim();
             b.textContent = label;
             b.title = title;
@@ -498,7 +774,7 @@
             const inner = document.createElement("div");
             const wrap = document.createElement("div");
             wrap.className = "video-wrap";
-            inner.appendChild(wrap);
+            inner.append(wrap, buildRecordsSection(level));
             body.appendChild(inner);
 
             let loaded = false;
@@ -554,7 +830,10 @@
             while (shown < keepShown && shown < filtered.length) renderMore();
         }
 
-        function rerender() { applyFilter(shown); }
+        function rerender() {
+            applyFilter(shown);
+            if (document.body.classList.contains("admin")) renderPending();
+        }
 
         /* ---------- Loading ---------- */
         async function fetchServerPlacements() {
@@ -566,6 +845,7 @@
 
         async function getLevels() {
             try {
+                const recordsReady = loadRecords();
                 let list = null;
                 try {
                     list = await fetchServerPlacements();
@@ -574,6 +854,7 @@
                 }
                 // Nothing saved yet (or server down): fall back to the AREDL order
                 levels = list || (await loadAredl()).map(l => ({ ...l }));
+                await recordsReady;
                 applyFilter();
 
                 if (token && await verifyToken(token)) enterAdmin();
